@@ -72,4 +72,5 @@ must remain on disk because Bitwig stores a path reference to it.
 ```
 
 The smoke test generates synthetic guide/dub WAVs in `/tmp` and exercises all five tools over MCP
-stdio. It does not require Bitwig to be running and cleans up its persistent WAV output.
+stdio. It does not require Bitwig to be running; when the bridge is reachable it also checks live
+project-tempo coupling (and restores the original project tempo).

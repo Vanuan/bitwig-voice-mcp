@@ -12,6 +12,25 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SERVER_DIR = HERE.parent
+BASE = (
+    os.environ.get("VOICE_MCP_BASE_URL")
+    or os.environ.get("DRUMSMCP_BASE_URL")
+    or "http://127.0.0.1:8182"
+).rstrip("/")
+
+
+def bridge_request(method: str, path: str, body: dict | None = None, timeout: float = 10.0):
+    import httpx
+
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.request(
+            method,
+            BASE + path,
+            json=body,
+            headers={"Connection": "close"},
+        )
+        resp.raise_for_status()
+        return resp.json()
 
 
 def make_fixtures():
@@ -92,6 +111,8 @@ async def run():
 
             res, txt = await call("dsp_status", {})
             data = json.loads(txt) if txt.startswith("{") else {}
+            bridge_info = data.get("bridge") if isinstance(data, dict) else None
+            bridge_ok = isinstance(bridge_info, dict) and bool(bridge_info.get("ok"))
             check(
                 "dsp_status",
                 (not res.isError)
@@ -225,6 +246,74 @@ async def run():
                 and "offsetMedianMs" in (job_data.get("result") or {}),
                 txt2[:400],
             )
+
+            # Live Bitwig tempo-coupling tests (optional; skipped when the bridge is down).
+            if bridge_ok:
+                project_bpm = float((bridge_info.get("transport") or {}).get("tempo", 120.0) or 120.0)
+                res, txt = await call("analyze_vocal_offset", {"guide_wav": guide, "dub_wav": dub})
+                data = json.loads(txt) if txt.startswith("{") else {}
+                off = data.get("offsetMedianMs")
+                check(
+                    "analyze_vocal_offset (live tempo)",
+                    (not res.isError)
+                    and isinstance(off, (int, float))
+                    and 250 <= off <= 550
+                    and data.get("bpmSource") == "bitwig_project"
+                    and abs(float(data.get("bpm", 0)) - project_bpm) < 0.05,
+                    txt[:400],
+                )
+                live_alignment_id = data.get("alignmentId")
+
+                res, txt = await call(
+                    "align_vocal_track",
+                    {
+                        "guide_wav": guide,
+                        "dub_wav": dub,
+                        "mode": "bwmcp",
+                        "alignment_id": live_alignment_id,
+                        "tightness": 0.75,
+                        "output_path": "/tmp/voice-mcp-smoke-live.bwmcp",
+                    },
+                )
+                data = json.loads(txt) if txt.startswith("{") else {}
+                check(
+                    "align_vocal_track uses live project tempo",
+                    (not res.isError)
+                    and data.get("tempoSource") == "bitwig_project"
+                    and abs(float(data.get("bpm", 0)) - project_bpm) < 0.05,
+                    txt[:400],
+                )
+
+                alt_tempo = 140.0 if abs(project_bpm - 140.0) > 5.0 else 100.0
+                bridge_request("POST", "/v1/transport", {"action": "setTempo", "tempo": alt_tempo})
+                try:
+                    res, txt = await call(
+                        "align_vocal_track",
+                        {
+                            "guide_wav": guide,
+                            "dub_wav": dub,
+                            "mode": "bwmcp",
+                            "alignment_id": live_alignment_id,
+                            "tightness": 0.5,
+                            "output_path": "/tmp/voice-mcp-smoke-live-tempo.bwmcp",
+                        },
+                    )
+                    data = json.loads(txt) if txt.startswith("{") else {}
+                    tp = Path("/tmp/voice-mcp-smoke-live-tempo.bwmcp")
+                    tspec = json.loads(tp.read_text()) if tp.is_file() else {}
+                    expected_beats = 10.0 * alt_tempo / 60.0
+                    check(
+                        "align warp beats follow live tempo",
+                        (not res.isError)
+                        and data.get("tempoSource") == "bitwig_project"
+                        and abs(float(data.get("bpm", 0)) - alt_tempo) < 0.01
+                        and abs(float(tspec.get("durationBeats", 0)) - expected_beats) < 0.25
+                        and tspec.get("warps")
+                        and abs(tspec["warps"][-1]["beat"] - tspec["durationBeats"]) < 0.05,
+                        txt[:400],
+                    )
+                finally:
+                    bridge_request("POST", "/v1/transport", {"action": "setTempo", "tempo": project_bpm})
 
     if failures:
         print("FAILURES:", failures)
