@@ -9,12 +9,14 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+from bitwig_core_mcp import paths as _paths
 from bitwig_core_mcp.bridge import (
     BridgeError,
     bridge_request as _core_bridge_request,
     bridge_track as _core_bridge_track,
     project_tempo as _core_project_tempo,
 )
+from bitwig_core_mcp.core import project_info
 
 
 def _env(suffix: str, default: str) -> str:
@@ -22,21 +24,63 @@ def _env(suffix: str, default: str) -> str:
     return os.environ.get(f"VOICE_MCP_{suffix}") or os.environ.get(f"DRUMSMCP_{suffix}", default)
 
 
-AUDIO_ROOT = Path(
-    _env("AUDIO_ROOT", os.path.expanduser("~/Bitwig Studio/Projects/New 1/recordings"))
-).expanduser()
-
-WORK_DIR = Path(_env("DSP_WORK_DIR", "/tmp/drumsmcp-dsp")).expanduser()
-
-PROJECT_ROOT = Path(_env("PROJECT_ROOT", str(AUDIO_ROOT.parent))).expanduser()
-
-# Rendered WAVs imported into Bitwig are referenced by path and must survive reboots;
-# never default them into /tmp (tmpfs). Override with VOICE_MCP_SAMPLES_DIR or DRUMSMCP_SAMPLES_DIR.
-PERSISTENT_SAMPLES_DIR = Path(
-    _env("SAMPLES_DIR", str(PROJECT_ROOT / "samples" / "drumsmcp"))
-).expanduser()
-
 BRIDGE_BASE = _env("BASE_URL", "http://127.0.0.1:8182").rstrip("/")
+
+_RESOLVER = _paths.PathResolver(
+    base_url=BRIDGE_BASE,
+    work_env_keys=(
+        "VOICE_MCP_WORK_DIR",
+        "VOICE_MCP_DSP_WORK_DIR",
+        "DRUMSMCP_WORK_DIR",
+        "DRUMSMCP_DSP_WORK_DIR",
+    ),
+    samples_env_keys=(
+        "VOICE_MCP_SAMPLES_DIR",
+        "BITWIG_MANAGED_SAMPLES_DIR",
+        "DRUMSMCP_SAMPLES_DIR",
+    ),
+)
+
+WORK_DIR = _RESOLVER.work_dir()
+
+
+def project_snapshot() -> dict | None:
+    """Live open-project metadata, or None when the bridge/project is unavailable."""
+    try:
+        return project_info(base_url=BRIDGE_BASE)
+    except Exception:
+        return None
+
+
+def project_root() -> Path | None:
+    """Resolve the live open project directory (never a static env override)."""
+    return _RESOLVER.project_root()
+
+
+def audio_root() -> Path | None:
+    """Resolve the live open project's recordings directory."""
+    return _RESOLVER.recordings_dir()
+
+
+def audio_root_source() -> str:
+    return _RESOLVER.recordings_source()
+
+
+def samples_dir() -> Path:
+    """Managed persistent samples dir: <project>/samples/drumsmcp (or safe fallback)."""
+    return _RESOLVER.managed_samples_dir()
+
+
+def managed_samples_dir() -> Path:
+    return _RESOLVER.managed_samples_dir()
+
+
+def project_samples_dir() -> Path | None:
+    return _RESOLVER.project_samples_dir()
+
+
+def asset_roots() -> list[Path]:
+    return _paths.asset_roots()
 
 
 def ensure_dir(path: Path) -> Path:
@@ -45,36 +89,38 @@ def ensure_dir(path: Path) -> Path:
 
 
 def resolve_audio_path(p: str | os.PathLike) -> Path:
-    """Resolve an absolute path, or a path relative to the configured audio root."""
-    raw = Path(os.path.expanduser(str(p)))
-    candidates = [raw] if raw.is_absolute() else [AUDIO_ROOT / raw, Path.cwd() / raw]
-    for c in candidates:
-        if c.is_file():
-            return c.resolve()
-    raise FileNotFoundError(
-        f"Audio file not found: {p} (audio root: {AUDIO_ROOT})"
+    """Resolve an input file inside the configured read allowlist (no CWD fallback)."""
+    return _RESOLVER.resolve_audio_path(p)
+
+
+resolve_input_path = resolve_audio_path
+
+
+def resolve_output_path(
+    p: str | os.PathLike,
+    *,
+    persistent: bool = False,
+    default_root: str | os.PathLike | None = None,
+) -> Path:
+    """Resolve an output path inside managed samples/work roots."""
+    return _RESOLVER.resolve_output_path(
+        p, persistent=persistent, default_root=default_root
     )
 
 
-def resolve_output_path(p: str | os.PathLike) -> Path:
-    """Resolve an output path; relative paths go under the audio root."""
-    raw = Path(os.path.expanduser(str(p)))
-    out = raw if raw.is_absolute() else AUDIO_ROOT / raw
-    ensure_dir(out.parent)
-    return out.resolve()
+def persistent_reference(p: str | os.PathLike) -> Path:
+    """Validate an absolute persistent samplePath for .bwmcp payloads."""
+    return _RESOLVER.persistent_reference(p)
 
 
 def is_temporary_path(p: str | os.PathLike) -> bool:
-    """True for paths under /tmp (tmpfs) or the ephemeral work dir."""
-    rp = Path(os.path.expanduser(str(p))).resolve()
-    for root in (Path("/tmp"), WORK_DIR):
-        try:
-            rr = root.resolve()
-        except OSError:
-            continue
-        if rp == rr or rr in rp.parents:
-            return True
-    return False
+    """True for paths under the OS temp dir or the ephemeral work dir."""
+    return _RESOLVER.is_temporary_path(p)
+
+
+def list_audio_files(**kwargs) -> dict:
+    """List audio files under project/recordings/samples/assets roots."""
+    return _RESOLVER.list_audio_files(**kwargs)
 
 
 def slice_audio(path: Path, start_sec: float | None = None, end_sec: float | None = None) -> tuple[Path, float, float]:

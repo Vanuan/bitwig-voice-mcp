@@ -42,18 +42,22 @@ wheels = [
 [[package]]
 name = "bitwig-core-mcp"
 version = "1.0.0"
-source = { directory = "../bitwig-core-mcp" }
+source = { editable = "../bitwig-core-mcp" }
 dependencies = [
     { name = "httpx" },
     { name = "mcp" },
+    { name = "platformdirs" },
     { name = "pydantic" },
+    { name = "soundfile" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.29,<0.30" },
     { name = "mcp", specifier = ">=1.30,<2" },
+    { name = "platformdirs", specifier = ">=4,<5" },
     { name = "pydantic", specifier = ">=2.14,<3" },
+    { name = "soundfile", specifier = ">=0.14,<0.15" },
 ]
 
 [[package]]
@@ -694,7 +698,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "bitwig-core-mcp", directory = "../bitwig-core-mcp" },
+    { name = "bitwig-core-mcp", editable = "../bitwig-core-mcp" },
     { name = "httpx", specifier = ">=0.29,<0.30" },
     { name = "librosa", specifier = ">=1.0,<1.1" },
     { name = "mcp", specifier = ">=1.30,<2" },

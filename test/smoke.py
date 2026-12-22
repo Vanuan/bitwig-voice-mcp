@@ -5,9 +5,12 @@ and alignment tools plus async jobs over MCP stdio. Does not require Bitwig to b
 """
 
 import asyncio
+import atexit
 import json
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -17,6 +20,12 @@ BASE = (
     or os.environ.get("DRUMSMCP_BASE_URL")
     or "http://127.0.0.1:8182"
 ).rstrip("/")
+SMOKE_BASE = Path.home() / ".cache" / "drumsmcp" / "smoke"
+SMOKE_BASE.mkdir(parents=True, exist_ok=True)
+RUN_DIR = Path(tempfile.mkdtemp(prefix="voice-mcp-smoke-", dir=str(SMOKE_BASE)))
+WORK_ROOT = RUN_DIR / "work"
+WORK_ROOT.mkdir(parents=True, exist_ok=True)
+atexit.register(shutil.rmtree, str(RUN_DIR), ignore_errors=True)
 
 
 def bridge_request(method: str, path: str, body: dict | None = None, timeout: float = 10.0):
@@ -33,7 +42,7 @@ def bridge_request(method: str, path: str, body: dict | None = None, timeout: fl
         return resp.json()
 
 
-def make_fixtures():
+def make_fixtures(base: Path = RUN_DIR):
     import numpy as np
     import soundfile as sf
 
@@ -62,8 +71,8 @@ def make_fixtures():
                 out[st : st + len(sig)] += 0.35 * sig
         return out
 
-    guide = "/tmp/voice-mcp-smoke-guide.wav"
-    dub = "/tmp/voice-mcp-smoke-dub.wav"
+    guide = str(base / "voice-mcp-smoke-guide.wav")
+    dub = str(base / "voice-mcp-smoke-dub.wav")
     sf.write(guide, make_vocal([0, 0, 0, 0, 0]), vsr)
     sf.write(dub, make_vocal([0.35, 0.30, 0.42, 0.38, 0.50]), vsr)
     return guide, dub
@@ -74,10 +83,21 @@ async def run():
     from mcp.client.stdio import stdio_client
 
     guide, dub = make_fixtures()
+    env = {**os.environ}
+    for key in ("VOICE_MCP_AUDIO_ROOT", "DRUMSMCP_AUDIO_ROOT", "BITWIG_MCP_AUDIO_ROOT"):
+        env.pop(key, None)
+    for key in (
+        "VOICE_MCP_WORK_DIR",
+        "VOICE_MCP_DSP_WORK_DIR",
+        "DRUMSMCP_WORK_DIR",
+        "DRUMSMCP_DSP_WORK_DIR",
+    ):
+        env[key] = str(WORK_ROOT)
+    env["BITWIG_ASSET_ROOTS"] = str(RUN_DIR)
     params = StdioServerParameters(
         command=str(SERVER_DIR / "run.sh"),
         args=[],
-        env={**os.environ},
+        env=env,
     )
     failures = []
 
@@ -95,7 +115,10 @@ async def run():
             names = sorted(t.name for t in tools.tools)
             expected = sorted(
                 [
+                    "capabilities",
                     "dsp_status",
+                    "get_project",
+                    "list_audio_files",
                     "analyze_vocal_offset",
                     "align_vocal_track",
                     "start_job",
@@ -109,22 +132,86 @@ async def run():
                 txt = res.content[0].text if res.content else ""
                 return res, txt
 
+            res, txt = await call("capabilities", {})
+            data = json.loads(txt) if txt.startswith("{") else {}
+            cap = data.get("data", {})
+            check(
+                "capabilities",
+                (not res.isError)
+                and cap.get("spec") == "bitwig-mcp-core/v0"
+                and "media" in cap.get("capabilities", []),
+                txt[:400],
+            )
+
             res, txt = await call("dsp_status", {})
             data = json.loads(txt) if txt.startswith("{") else {}
             bridge_info = data.get("bridge") if isinstance(data, dict) else None
             bridge_ok = isinstance(bridge_info, dict) and bool(bridge_info.get("ok"))
-            check(
-                "dsp_status",
+            dsp_ok = (
                 (not res.isError)
                 and bool(data.get("ok"))
                 and "librosa" in data.get("versions", {})
-                and "bridge" in data,
-                txt[:400],
+                and "bridge" in data
+                and data.get("audioRootSource") in ("project", "env", "unresolved")
             )
+            if bridge_ok and data.get("audioRootSource") == "project":
+                proj = data.get("project") or {}
+                dsp_ok = (
+                    dsp_ok
+                    and data.get("audioRoot") == proj.get("recordingsDir")
+                    and bool(data.get("audioRootExists"))
+                    and bool(data.get("managedSamplesDir"))
+                )
+            check("dsp_status", dsp_ok, txt[:500])
+
+            res, txt = await call(
+                "list_audio_files",
+                {
+                    "scope": "assets",
+                    "pattern": "*voice-mcp-smoke*",
+                    "sort": "name",
+                    "include_metadata": True,
+                },
+            )
+            data = json.loads(txt) if txt.startswith("{") else {}
+            files = data.get("files") or []
+            check(
+                "list_audio_files assets",
+                (not res.isError)
+                and data.get("ok") is True
+                and data.get("count") == 2
+                and all(
+                    (f.get("metadata") or {}).get("durationSec", 0) > 0
+                    and f.get("path", "").startswith(str(RUN_DIR))
+                    and f.get("fileId", "").startswith("asset:")
+                    for f in files
+                ),
+                txt[:500],
+            )
+            guide_file = next((f for f in files if f.get("name") == "voice-mcp-smoke-guide.wav"), None)
+            dub_file = next((f for f in files if f.get("name") == "voice-mcp-smoke-dub.wav"), None)
+
+            if bridge_ok:
+                res, txt = await call("get_project", {})
+                data = json.loads(txt) if txt.startswith("{") else {}
+                gp = data.get("data") or {}
+                check(
+                    "get_project",
+                    (not res.isError)
+                    and data.get("ok") is True
+                    and bool(gp.get("name"))
+                    and gp.get("projectBinding") in ("file", "untitled", "ambiguous", "unknown")
+                    and (gp.get("projectBinding") != "file" or gp.get("pathResolved") is True),
+                    txt[:500],
+                )
 
             res, txt = await call(
                 "analyze_vocal_offset",
-                {"guide_wav": guide, "dub_wav": dub, "bpm": 120},
+                {
+                    "guide_file_ref": guide_file.get("fileId") if guide_file else None,
+                    "dub_file_ref": dub_file.get("fileId") if dub_file else None,
+                    "bpm": 120,
+                },
             )
             data = json.loads(txt) if txt.startswith("{") else {}
             off = data.get("offsetMedianMs")
@@ -133,10 +220,14 @@ async def run():
                 (not res.isError)
                 and isinstance(off, (int, float))
                 and 250 <= off <= 550
-                and data.get("bpmSource") == "argument",
+                and data.get("bpmSource") == "argument"
+                and isinstance(data.get("skipped_divergent_regions"), list)
+                and (data.get("anchorFiltering") or {}).get("useVad") is True
+                and int((data.get("anchorFiltering") or {}).get("sharedVadRegionCount", 0)) >= 1,
                 txt,
             )
             alignment_id = data.get("alignmentId")
+            aligned_bwmcp = WORK_ROOT / "voice-mcp-smoke-aligned.bwmcp"
 
             res, txt = await call(
                 "align_vocal_track",
@@ -148,18 +239,22 @@ async def run():
                     "tightness": 0.75,
                     "bpm": 120,
                     "use_project_tempo": False,
-                    "output_path": "/tmp/voice-mcp-smoke-aligned.bwmcp",
+                    "output_path": str(aligned_bwmcp),
                 },
             )
             data = json.loads(txt) if txt.startswith("{") else {}
             spec_ok = False
-            p = Path("/tmp/voice-mcp-smoke-aligned.bwmcp")
+            p = aligned_bwmcp
             if p.is_file():
                 spec = json.loads(p.read_text())
+                sample_path = Path(str(spec.get("samplePath", "")))
                 spec_ok = (
                     spec.get("type") == "audio"
                     and spec.get("preserveFormants") is True
                     and len(spec.get("warps", [])) >= 4
+                    and sample_path.is_absolute()
+                    and sample_path.is_file()
+                    and not str(sample_path.resolve()).startswith("/tmp/")
                 )
             check(
                 "align_vocal_track bwmcp",
@@ -190,7 +285,7 @@ async def run():
                 out_path is not None
                 and out_path.is_file()
                 and not str(out_path.resolve()).startswith("/tmp/")
-                and "samples/drumsmcp" in str(out_path)
+                and "samples" in out_path.parts
             )
             check(
                 "align wav persistent output",
@@ -247,6 +342,47 @@ async def run():
                 txt2[:400],
             )
 
+            # Anchor filtering: a -3.2 s outlier and a sub-ratio stretch must be dropped.
+            if str(SERVER_DIR) not in sys.path:
+                sys.path.insert(0, str(SERVER_DIR))
+            import vocals as vocals_mod
+
+            kept, skipped, stats = vocals_mod._filter_anchors(
+                [
+                    {"guideSec": 1.0, "dubSec": 1.0},
+                    {"guideSec": 1.25, "dubSec": 1.15},
+                    {"guideSec": 1.5, "dubSec": 1.5},
+                    {"guideSec": 2.0, "dubSec": 2.0},
+                    {"guideSec": 3.0, "dubSec": -0.2},
+                    {"guideSec": 4.0, "dubSec": 4.0},
+                ],
+                coarse_offset_ms=0.0,
+                anchor_step_sec=0.5,
+                guide_dur=10.0,
+                dub_dur=10.0,
+                max_local_drift_ms=350.0,
+                min_stretch_ratio=0.75,
+                max_stretch_ratio=1.33,
+                min_anchor_spacing_sec=0.2,
+            )
+            check(
+                "anchor filter drops -3.2 s drift outlier",
+                stats["droppedByDrift"] == 1
+                and all(a["guideSec"] != 3.0 for a in kept)
+                and all(
+                    abs((a["dubSec"] - a["guideSec"]) * 1000.0) <= 350.0 for a in kept
+                )
+                and any("local drift -3200 ms" in r["reason"] for r in skipped),
+                {"stats": stats, "skipped": skipped},
+            )
+            check(
+                "anchor filter clamps stretch ratio",
+                stats["droppedByStretch"] == 1
+                and stats["keptAnchors"] == 4
+                and any("stretch ratio 0.600" in r["reason"] for r in skipped),
+                {"stats": stats, "skipped": skipped},
+            )
+
             # Live Bitwig tempo-coupling tests (optional; skipped when the bridge is down).
             if bridge_ok:
                 project_bpm = float((bridge_info.get("transport") or {}).get("tempo", 120.0) or 120.0)
@@ -272,7 +408,7 @@ async def run():
                         "mode": "bwmcp",
                         "alignment_id": live_alignment_id,
                         "tightness": 0.75,
-                        "output_path": "/tmp/voice-mcp-smoke-live.bwmcp",
+                        "output_path": str(WORK_ROOT / "voice-mcp-smoke-live.bwmcp"),
                     },
                 )
                 data = json.loads(txt) if txt.startswith("{") else {}
@@ -295,11 +431,11 @@ async def run():
                             "mode": "bwmcp",
                             "alignment_id": live_alignment_id,
                             "tightness": 0.5,
-                            "output_path": "/tmp/voice-mcp-smoke-live-tempo.bwmcp",
+                            "output_path": str(WORK_ROOT / "voice-mcp-smoke-live-tempo.bwmcp"),
                         },
                     )
                     data = json.loads(txt) if txt.startswith("{") else {}
-                    tp = Path("/tmp/voice-mcp-smoke-live-tempo.bwmcp")
+                    tp = WORK_ROOT / "voice-mcp-smoke-live-tempo.bwmcp"
                     tspec = json.loads(tp.read_text()) if tp.is_file() else {}
                     expected_beats = 10.0 * alt_tempo / 60.0
                     check(
