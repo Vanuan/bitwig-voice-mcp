@@ -1,0 +1,27 @@
+[project]
+name = "voice-mcp"
+version = "1.0.0"
+description = "Python MCP server for two-take vocal alignment (Bitwig .bwmcp audio warps or WSOLA WAV)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "bitwig-core-mcp",
+  "mcp>=1.30,<2",
+  "httpx>=0.29,<0.30",
+  "pydantic>=2.14,<3",
+  "numpy>=2.5,<2.6",
+  "scipy>=1.18,<1.19",
+  "soundfile>=0.14,<0.15",
+  "librosa>=1.0,<1.1",
+  "pytsmod>=0.3.8,<0.4",
+  "resampy>=0.4.2,<0.4.3",
+  # resampy still imports pkg_resources, which was removed from setuptools 81+.
+  "setuptools<81",
+]
+
+[tool.uv]
+package = false
+# Linux x86_64 target.
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.uv.sources]
+bitwig-core-mcp = { path = "../bitwig-core-mcp" }
