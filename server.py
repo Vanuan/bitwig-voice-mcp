@@ -21,7 +21,9 @@ from bitwig_core_mcp import core as bitwig_core  # noqa: E402
 from bitwig_core_mcp.core import get_project as _core_get_project  # noqa: E402
 from bitwig_core_mcp.paths import PathResolutionError  # noqa: E402
 
+import comp_align  # noqa: E402
 import jobs  # noqa: E402
+import splits  # noqa: E402
 import vocals  # noqa: E402
 from common import (  # noqa: E402
     BRIDGE_BASE,
@@ -203,7 +205,8 @@ def list_audio_files(
         "Measure the global timing offset and phrase drift between a guide vocal and a dub vocal. "
         "High-pass filters both for analysis, cross-correlates smoothed amplitude envelopes for a "
         "coarse lag, then runs constrained MFCC DTW to extract sparse warp anchors. Positive offset "
-        "means the dub arrives later than the guide. Returns an alignment_id usable by align_vocal_track."
+        "means the dub arrives later than the guide. vad_top_db controls the activity gate (default "
+        "35 dB; lower it for noisy takes/references). Returns an alignment_id usable by align_vocal_track."
     ),
 )
 def analyze_vocal_offset(
@@ -218,6 +221,7 @@ def analyze_vocal_offset(
     max_stretch_ratio: float = 1.33,
     min_anchor_spacing_sec: float = 0.2,
     vad_pad_sec: float = 0.3,
+    vad_top_db: float = 35.0,
     include_anchors: bool = False,
     guide_file_ref: str | None = None,
     dub_file_ref: str | None = None,
@@ -235,6 +239,7 @@ def analyze_vocal_offset(
             max_stretch_ratio=max_stretch_ratio,
             min_anchor_spacing_sec=min_anchor_spacing_sec,
             vad_pad_sec=vad_pad_sec,
+            vad_top_db=vad_top_db,
             guide_file_ref=guide_file_ref,
             dub_file_ref=dub_file_ref,
         )
@@ -307,6 +312,197 @@ def align_vocal_track(
         raise ToolError(f"{type(e).__name__}: {e}")
 
 
+@mcp.tool(
+    title="Suggest comp split points (vocal take)",
+    description=(
+        "Analyze a vocal take for natural comp split points: silent gaps, energy-dip word and "
+        "syllable endings, and consonant-boundary valleys before onsets. Accepts wav_path or "
+        "file_ref (fileId handle), optional start_sec/end_sec, and returns time-sorted candidates "
+        "with type/confidence/reason, phrases, silence gaps, and recommendedSplits. Map source "
+        "seconds to project beats by passing warps=[{beat,seconds},...] from a Bitwig take event "
+        "(inspect_comp_regions), or bpm/beat_offset_sec/beat_offset; pass clip_start_beat to also "
+        "return localBeat for comp_split(local_beats=...)."
+    ),
+)
+def suggest_comp_splits(
+    wav_path: str | None = None,
+    file_ref: str | None = None,
+    start_sec: float | None = None,
+    end_sec: float | None = None,
+    bpm: float | None = None,
+    beat_offset_sec: float = 0.0,
+    beat_offset: float = 0.0,
+    warps: list[dict] | None = None,
+    clip_start_beat: float | None = None,
+    vad_top_db: float = 35.0,
+    min_silence_sec: float = 0.10,
+    min_dip_db: float = 3.0,
+    min_split_spacing_sec: float = 0.06,
+    max_candidates: int = 60,
+    include_phrases: bool = True,
+) -> str:
+    try:
+        result = splits.suggest_comp_split_points(
+            wav_path=wav_path,
+            file_ref=file_ref,
+            start_sec=start_sec,
+            end_sec=end_sec,
+            bpm=bpm,
+            beat_offset_sec=beat_offset_sec,
+            beat_offset=beat_offset,
+            warps=warps,
+            clip_start_beat=clip_start_beat,
+            vad_top_db=vad_top_db,
+            min_silence_sec=min_silence_sec,
+            min_dip_db=min_dip_db,
+            min_split_spacing_sec=min_split_spacing_sec,
+            max_candidates=max_candidates,
+            include_phrases=include_phrases,
+        )
+        return _pretty(result)
+    except Exception as e:
+        raise ToolError(f"{type(e).__name__}: {e}")
+
+
+@mcp.tool(
+    title="Suggest comp split points for a Bitwig take",
+    description=(
+        "Bitwig-aware comp split analysis: reads the clip's comp map via the bridge "
+        "(GET /v1/5.2/arranger/clip/comp/regions), selects a take by take/take_index/"
+        "take_list_index or the current take of region_index, uses that take's source "
+        "file and warp map, and returns split-point suggestions with clip-local beats "
+        "ready for bitwig-core-mcp comp_split(local_beats=...). Target with track_name/"
+        "track_index + clip_index or arranger_selected=true."
+    ),
+)
+def suggest_take_comp_splits(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    clip_index: int | None = None,
+    arranger_selected: bool = False,
+    take: str | None = None,
+    take_index: int | None = None,
+    take_list_index: int | None = None,
+    region_index: int | None = None,
+    event_index: int | None = None,
+    start_sec: float | None = None,
+    end_sec: float | None = None,
+    bpm: float | None = None,
+    beat_offset_sec: float = 0.0,
+    beat_offset: float = 0.0,
+    clip_start_beat: float | None = None,
+    warps: list[dict] | None = None,
+    vad_top_db: float = 35.0,
+    min_silence_sec: float = 0.10,
+    min_dip_db: float = 3.0,
+    min_split_spacing_sec: float = 0.06,
+    max_candidates: int = 60,
+    include_phrases: bool = True,
+) -> str:
+    try:
+        result = splits.suggest_take_comp_splits(
+            track_name=track_name,
+            track_index=track_index,
+            clip_index=clip_index,
+            arranger_selected=arranger_selected,
+            take=take,
+            take_index=take_index,
+            take_list_index=take_list_index,
+            region_index=region_index,
+            event_index=event_index,
+            start_sec=start_sec,
+            end_sec=end_sec,
+            bpm=bpm,
+            beat_offset_sec=beat_offset_sec,
+            beat_offset=beat_offset,
+            clip_start_beat=clip_start_beat,
+            warps=warps,
+            vad_top_db=vad_top_db,
+            min_silence_sec=min_silence_sec,
+            min_dip_db=min_dip_db,
+            min_split_spacing_sec=min_split_spacing_sec,
+            max_candidates=max_candidates,
+            include_phrases=include_phrases,
+        )
+        return _pretty(result)
+    except Exception as e:
+        raise ToolError(f"{type(e).__name__}: {e}")
+
+
+@mcp.tool(
+    title="Measure comp takes against a reference",
+    description=(
+        "Bitwig comping measurement workflow: compare every take (and optionally each current "
+        "comp region) of an Arrangement comp clip against a reference performance, then report "
+        "the timing offset (positive = take arrives late) and the absolute comp-region Offset "
+        "in beats needed to align it. Target with track_name/track_index + clip_index or "
+        "arranger_selected=true. Reference with reference_track_index/reference_track_name + "
+        "reference_clip_index (an Arrangement audio clip; optionally reference_event_index) or "
+        "reference_wav/reference_file_ref (+ reference_start_sec). Sources and warp maps are read "
+        "from the live Bitwig bridge. Also returns reference-derived shared natural split points "
+        "(silences/word/syllable endings/consonants) mapped to target clip-local beats ready for "
+        "bitwig-core-mcp comp_split/comp_apply_plan, and per-region offsetDeltaBeats relative to "
+        "the region's current offset. Long-running: can be run via start_job."
+    ),
+)
+def measure_comp_takes(
+    track_name: str | None = None,
+    track_index: int | None = None,
+    clip_index: int | None = None,
+    arranger_selected: bool = False,
+    reference_track_name: str | None = None,
+    reference_track_index: int | None = None,
+    reference_clip_index: int | None = None,
+    reference_event_index: int | None = None,
+    reference_wav: str | None = None,
+    reference_file_ref: str | None = None,
+    reference_start_sec: float | None = None,
+    bpm: float | None = None,
+    take: str | None = None,
+    max_shift_ms: float = 2000.0,
+    anchor_step_sec: float = 0.5,
+    max_local_drift_ms: float = 400.0,
+    min_stretch_ratio: float = 0.7,
+    max_stretch_ratio: float = 1.4,
+    vad_pad_sec: float = 0.2,
+    vad_top_db: float = 25.0,
+    include_regions: bool = True,
+    include_splits: bool = True,
+    include_anchors: bool = False,
+    split_options: dict | None = None,
+) -> str:
+    try:
+        result = comp_align.measure_comp_takes(
+            track_name=track_name,
+            track_index=track_index,
+            clip_index=clip_index,
+            arranger_selected=arranger_selected,
+            reference_track_name=reference_track_name,
+            reference_track_index=reference_track_index,
+            reference_clip_index=reference_clip_index,
+            reference_event_index=reference_event_index,
+            reference_wav=reference_wav,
+            reference_file_ref=reference_file_ref,
+            reference_start_sec=reference_start_sec,
+            bpm=bpm,
+            take=take,
+            max_shift_ms=max_shift_ms,
+            anchor_step_sec=anchor_step_sec,
+            max_local_drift_ms=max_local_drift_ms,
+            min_stretch_ratio=min_stretch_ratio,
+            max_stretch_ratio=max_stretch_ratio,
+            vad_pad_sec=vad_pad_sec,
+            vad_top_db=vad_top_db,
+            include_regions=include_regions,
+            include_splits=include_splits,
+            include_anchors=include_anchors,
+            split_options=split_options,
+        )
+        return _pretty(result)
+    except Exception as e:
+        raise ToolError(f"{type(e).__name__}: {e}")
+
+
 def _run_operation(operation: str, parameters: dict):
     """Whitelisted dispatch used by start_job (returns the result object)."""
     op = operation
@@ -315,6 +511,8 @@ def _run_operation(operation: str, parameters: dict):
         return vocals._summary_from_result(result)
     if op == "align_vocal_track":
         return vocals.align_vocal_track(**parameters)
+    if op == "measure_comp_takes":
+        return comp_align.measure_comp_takes(**parameters)
     raise ValueError(f"Unsupported operation: {operation}")
 
 
@@ -322,8 +520,9 @@ def _run_operation(operation: str, parameters: dict):
     title="Start async vocal job",
     description=(
         "Run a heavy vocal alignment operation in a background thread and return a job_id immediately. "
-        "Use for analyze_vocal_offset or align_vocal_track (for example mode='wav' WSOLA or long "
-        "takes). Poll get_job_status until completed/error. parameters is a JSON object matching that "
+        "Use for analyze_vocal_offset, align_vocal_track (for example mode='wav' WSOLA or long "
+        "takes), or measure_comp_takes (multi-take comp alignment measurement). Poll "
+        "get_job_status until completed/error. parameters is a JSON object matching that "
         "tool's arguments."
     ),
 )
@@ -331,6 +530,7 @@ def start_job(
     operation: Literal[
         "analyze_vocal_offset",
         "align_vocal_track",
+        "measure_comp_takes",
     ],
     parameters: dict | None = None,
 ) -> str:

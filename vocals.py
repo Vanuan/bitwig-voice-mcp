@@ -427,6 +427,7 @@ def analyze_vocal_offset(
     max_stretch_ratio: float = 1.33,
     min_anchor_spacing_sec: float = 0.2,
     vad_pad_sec: float = 0.3,
+    vad_top_db: float = 35.0,
     guide_file_ref: str | None = None,
     dub_file_ref: str | None = None,
 ) -> dict:
@@ -441,6 +442,8 @@ def analyze_vocal_offset(
         raise ValueError("min_anchor_spacing_sec must be >= 0")
     if not math.isfinite(float(vad_pad_sec)) or float(vad_pad_sec) < 0:
         raise ValueError("vad_pad_sec must be >= 0")
+    if not math.isfinite(float(vad_top_db)) or float(vad_top_db) <= 0:
+        raise ValueError("vad_top_db must be > 0")
 
     guide_ref = guide_file_ref or guide_wav
     dub_ref = dub_file_ref or dub_wav
@@ -481,8 +484,8 @@ def analyze_vocal_offset(
     nd = fd.shape[1]
 
     # Phrase-gate alignment with shared VAD regions; run constrained DTW inside each.
-    g_vad = _vad_intervals(yg, sr)
-    d_vad = _vad_intervals(yd, sr)
+    g_vad = _vad_intervals(yg, sr, float(vad_top_db))
+    d_vad = _vad_intervals(yd, sr, float(vad_top_db))
     shared_regions = _shared_vad_regions(
         g_vad, d_vad, offset_sec, guide_dur, float(vad_pad_sec)
     )
@@ -532,7 +535,9 @@ def analyze_vocal_offset(
     # Active-region residual statistics (ignore silence frames).
     rms_frames = librosa.feature.rms(y=yg, frame_length=1024, hop_length=hop_feat)[0]
     rms_db = 20.0 * np.log10(rms_frames + 1e-9)
-    active_threshold = float(np.max(rms_db)) - 35.0 if len(rms_db) else -120.0
+    active_threshold = (
+        float(np.max(rms_db)) - float(vad_top_db) if len(rms_db) else -120.0
+    )
     g_idx_int = (
         np.clip(np.round(g_time * sr / hop_feat).astype(int), 0, len(rms_db) - 1)
         if len(rms_db)
@@ -633,7 +638,7 @@ def analyze_vocal_offset(
         "anchorCountRaw": len(anchors_raw),
         "anchorFiltering": {
             "useVad": True,
-            "vadTopDb": 35.0,
+            "vadTopDb": round2(float(vad_top_db)),
             "vadPadSec": round2(float(vad_pad_sec)),
             "sharedVadRegionCount": len(shared_regions),
             "dtwRegionCount": used_regions,

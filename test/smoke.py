@@ -121,6 +121,9 @@ async def run():
                     "list_audio_files",
                     "analyze_vocal_offset",
                     "align_vocal_track",
+                    "measure_comp_takes",
+                    "suggest_comp_splits",
+                    "suggest_take_comp_splits",
                     "start_job",
                     "get_job_status",
                 ]

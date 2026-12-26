@@ -93,6 +93,45 @@ def resolve_audio_path(p: str | os.PathLike) -> Path:
     return _RESOLVER.resolve_audio_path(p)
 
 
+def resolve_audio_source(p: str | os.PathLike) -> tuple[Path, str]:
+    """Resolve a live-project audio source, including external project references.
+
+    Raw project recordings resolve directly. Sources dragged into Bitwig from
+    outside the project (e.g. ``~/Downloads/0 Lead Vocals.mp3``) are only
+    reachable through a project reference; this resolves them via their
+    ``proj:`` fileId handle. Returns ``(path, usable_ref)`` where ``usable_ref``
+    can be passed back to path-taking DSP helpers.
+    """
+    ref = str(p)
+    try:
+        return resolve_audio_path(ref), ref
+    except Exception:
+        target_path = Path(ref).expanduser()
+        if target_path.is_absolute():
+            target_resolved = target_path.resolve()
+            candidate = f"proj:{target_resolved.name}"
+            try:
+                resolved = resolve_audio_path(candidate)
+                if resolved.resolve() == target_resolved:
+                    return resolved, candidate
+            except Exception:
+                pass
+            from bitwig_core_mcp import paths as _core_paths
+
+            try:
+                refs = _core_paths.list_project_audio_references(
+                    base_url=BRIDGE_BASE, limit=1000, include_metadata=False
+                )
+            except Exception:
+                refs = {}
+            for entry in refs.get("references", []) or []:
+                if entry.get("path") == str(target_resolved):
+                    fid = entry.get("fileId")
+                    if fid:
+                        return resolve_audio_path(fid), fid
+        raise
+
+
 resolve_input_path = resolve_audio_path
 
 
