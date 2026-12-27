@@ -141,7 +141,7 @@ async def run():
             check(
                 "capabilities",
                 (not res.isError)
-                and cap.get("spec") == "bitwig-mcp-core/v0"
+                and cap.get("spec") == "daw-mcp-core/v0.2"
                 and "media" in cap.get("capabilities", []),
                 txt[:400],
             )

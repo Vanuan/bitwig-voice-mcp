@@ -117,7 +117,7 @@ def dsp_status() -> str:
 @mcp.tool(
     title="Spec capabilities",
     description=(
-        "Advertise implemented bitwig-mcp-core/v0 capabilities, extensions, and the media "
+        "Advertise implemented daw-mcp-core/v0.2 capabilities, extensions, and the media "
         "capability (get_project, list_audio_files, get_project audio handles)."
     ),
 )

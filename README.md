@@ -40,7 +40,7 @@ Optional environment overrides (`VOICE_MCP_*` takes precedence; legacy `DRUMSMCP
 
 | Tool | Key behavior |
 | --- | --- |
-| `capabilities` | Advertise `bitwig-mcp-core/v0` capabilities including `media`, plus DSP/async/audio-warp/verification extensions. |
+| `capabilities` | Advertise `daw-mcp-core/v0.2` capabilities including `media`, plus DSP/async/audio-warp/verification extensions. |
 | `dsp_status` | Paths, disk free, installed versions, bridge reachability. |
 | `get_project` | Same project binding contract as `bitwig-core-mcp` (`projectBinding`, `path`, `projectDir`, `recordingsDir`, `samplesDir`, `managedSamplesDir`, `bitwigRoots`). |
 | `list_audio_files(scope, pattern?, sort?, limit?, include_metadata?, subdir?, recursive?, extensions?)` | Read-only audio discovery under `project`/`recordings`/`samples`/`assets` with `fileId` handles and header-only `soundfile.info` metadata. |
